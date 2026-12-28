@@ -37,6 +37,16 @@ def safari(m):
     m["permissions"] = [permission for permission in m.get("permissions", []) if permission != "downloads"]
     return m
 
+def write_archive(path, out, prefix=""):
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9, allowZip64=True) as z:
+        for f in sorted(out.rglob("*")):
+            if f.is_file():
+                relative = f.relative_to(out).as_posix()
+                info = zipfile.ZipInfo(prefix + relative, date_time=(1980, 1, 1, 0, 0, 0))
+                info.create_system = 3
+                info.external_attr = 0o100644 << 16
+                z.writestr(info, f.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+
 def build(name, adapt):
     out = DIST / name
     for d in INCLUDE:
@@ -45,11 +55,7 @@ def build(name, adapt):
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     zpath = DIST / f"chatgpt-export-{name}-{base['version']}.zip"
     archive_root = zpath.stem
-    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
-        for f in sorted(out.rglob("*")):
-            if f.is_file():
-                relative = f.relative_to(out).as_posix()
-                z.write(f, f"{archive_root}/{relative}")
+    write_archive(zpath, out, prefix=f"{archive_root}/")
     print("OK", zpath.name)
 
     # Store uploads must contain manifest.json at the archive root. Keep these
@@ -61,10 +67,7 @@ def build(name, adapt):
     }
     if name in store_names:
         store_path = DIST / f"chatgpt-export-{store_names[name]}-{base['version']}.zip"
-        with zipfile.ZipFile(store_path, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
-            for f in sorted(out.rglob("*")):
-                if f.is_file():
-                    z.write(f, f.relative_to(out).as_posix())
+        write_archive(store_path, out)
         print("OK", store_path.name)
 
 shutil.rmtree(DIST, ignore_errors=True)
