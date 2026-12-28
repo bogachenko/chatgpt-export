@@ -1,7 +1,15 @@
 // ChatGPT Export v0.6.34 - content script
 (() => {
   const api = globalThis.browser ?? globalThis.chrome;
-  const pageFetch = globalThis.content && globalThis.content.fetch ? globalThis.content.fetch.bind(globalThis.content) : fetch;
+  const nativeFetch = globalThis.content && globalThis.content.fetch ? globalThis.content.fetch.bind(globalThis.content) : fetch;
+  function readOnlyUrl(value, origin, options={}) {
+    if (!["https://chatgpt.com", "https://chat.openai.com"].includes(origin) || typeof value !== "string" || (options.method !== undefined && options.method !== "GET") || options.body != null) throw new Error("Read-only policy: request rejected.");
+    const url = new URL(value, origin);
+    if (url.origin !== origin || url.username || url.password || url.hash || /%(?:2f|5c|2e|25|00)/i.test(url.pathname)) throw new Error("Read-only policy: URL rejected.");
+    if (!/^\/(?:api\/auth\/session|backend-api\/(?:conversations|shared_conversations|conversation\/[a-zA-Z0-9_-]+(?:\/(?:download_from_sandbox(?:\/v2)?|interpreter\/download))?|share\/[a-zA-Z0-9_-]+|gizmos\/(?:snorlax\/sidebar|[a-zA-Z0-9_-]+\/conversations)|files\/(?:download\/[a-zA-Z0-9_-]+|[a-zA-Z0-9_-]+\/download)))\/?$/.test(url.pathname)) throw new Error("Read-only policy: endpoint rejected.");
+    return url.href;
+  }
+  const pageFetch = (url, options = {}) => nativeFetch(readOnlyUrl(url, location.origin, options), {...options, method:'GET', redirect:'error'});
   const PAGE_SIZE = 100;
   const DELAY_MS = 300;
   const DEFAULT_JEX_CONVERSATION_DELAY_MS = 2000;
@@ -37,8 +45,7 @@
   let allDownloadsVerified = true;
   let rateLimitUntil = 0;
   let managerListCache = null;
-  let pendingDeletion = null;
-  const managerDeletedDuringScan = new Set();
+  let lastExportReview = null;
   const progressListeners = new Set();
 
   function checkCancelled(){if(jobCancelled){const error=new Error('Export cancelled by user. You can start a new export.');error.name='AbortError';throw error;}}
@@ -176,6 +183,7 @@
     const signal=fetchOptions.signal||(jobAbortController&&jobAbortController.signal);
     await waitForRateLimit(signal);
     checkCancelled();
+    readOnlyUrl(url, location.origin, fetchOptions);
     const session = await getSession(false,signal);
     const headers = {Accept:'*/*'};
     if (session.accessToken) headers.Authorization = `Bearer ${session.accessToken}`;
@@ -338,9 +346,7 @@
       const res = await authFetch(u.href, 0, accountId);
       return {type:res.headers.get('content-type')||'', bytes:new Uint8Array(await res.arrayBuffer()),status:res.status,contentLength:Number(res.headers.get('content-length'))||null};
     }
-    const r = await api.runtime.sendMessage({type:'cgx-fetch', url:u.href});
-    if (!r || !r.ok) { const e=new Error((r && r.error) || 'Download failed'); e.status=r&&r.status||null; diag('external-media.error',{host:u.hostname,error:e}); throw e; }
-    return {type:r.type||'', bytes:b64ToBytes(r.data),status:r.status||null,contentLength:r.contentLength||null};
+    throw new Error('External media downloads are disabled by the read-only policy.');
   }
 
   function cleanFilename(name, fallback='file') {
@@ -1449,7 +1455,7 @@
 
   async function listAll(opts,onProgress=()=>{},onItems=()=>{}){
     const startedAt=Date.now(); let stage='Connecting to the account…';
-    const found=[]; const projectsIndex=[]; const projectDeletionCandidates=[];let observed=0;
+     const found=[]; const projectsIndex=[];let observed=0;
     const elapsed=()=>{const s=Math.floor((Date.now()-startedAt)/1000);return s>=60?`${Math.floor(s/60)}m ${s%60}s`:`${s}s`;};
     const announce=count=>{if(count!=null)observed=Math.max(observed,count);else observed=Math.max(observed,found.length);onProgress(`${stage} · ${observed} found · ${elapsed()} elapsed`);};
     const heartbeat=setInterval(announce,5000);
@@ -1470,7 +1476,7 @@
         }
         const items=mergeListed(found).sort((a,b)=>timeMs(b.update_time||b.create_time)-timeMs(a.update_time||a.create_time)).slice(0,limit);
         onProgress(`${items.length} most recent active conversations found · ${elapsed()} elapsed`);
-        return{items,projectsIndex,projectDeletionCandidates,accounts:realAccounts()};
+        return{items,projectsIndex,accounts:realAccounts()};
       }
       for(let accountNo=0;accountNo<accounts.length;accountNo++){
         checkCancelled();
@@ -1494,7 +1500,6 @@
             stage=`${accountLabel}scanning project ${projectNo+1}/${projects.length}`;announce();
             let xs=[];try{xs=await listProjectConversations(p,accountId,(count,batch)=>{announce(found.length+count);if(batch)onItems(batch.map(x=>({...x,_cgxProjectId:pid,_cgxProjectTitle:pname,_cgxAccountId:accountId})));});}catch(e){checkCancelled();setCapability('project_conversations','unavailable',e.message);}
             projectsIndex.push({id:pid,name:pname,workspace_id:accountId,conversation_count:xs.length});
-            projectDeletionCandidates.push({id:pid,name:pname,workspace_id:accountId,conversation_ids:xs.map(x=>x.conversation_id||x.id).filter(Boolean),conversations_complete:!!xs._cgxComplete});
             for(const x of xs)found.push({...x,_cgxProjectId:pid,_cgxProjectTitle:pname,_cgxAccountId:accountId});
           }
         }catch(e){checkCancelled();}
@@ -1506,7 +1511,7 @@
       let items=mergeListed(found);
       if(opts.since){const since=Number(opts.since)||0;items=items.filter(x=>timeMs(x.update_time||x.create_time)>since);}
       onProgress(`${items.length} unique conversations found · ${elapsed()} elapsed`);
-      return{items,projectsIndex,projectDeletionCandidates,accounts:realAccounts()};
+      return{items,projectsIndex,accounts:realAccounts()};
     }finally{clearInterval(heartbeat);}
   }
 
@@ -1575,7 +1580,7 @@
       await download(`chatgpt-joplin-export_${stamp}_errors.log`,new Blob([diagnosticLog({result:{conversation_failures:failureDetails}})],{type:'application/json;charset=utf-8'}));
     }
     progressPercent(100,`${items.length}/${items.length} conversations · ${exported} exported · ${failed} failed · one JEX notebook ready`,items.length,items.length);
-    return{count:exported,failed,failedIds,parts:1,joplinHistory:true,failureDetails,exportedItems:succeededItems(items,failedIds),projectDeletionCandidates:listed.projectDeletionCandidates||[],downloadVerified:allDownloadsVerified};
+    return{count:exported,failed,failedIds,parts:1,joplinHistory:true,failureDetails,exportedItems:succeededItems(items,failedIds),downloadVerified:allDownloadsVerified};
   }
 
   async function storageGet(key){try{const r=await api.storage.local.get(key);return r[key];}catch(_){return null;}}
@@ -1649,7 +1654,7 @@
     progressPercent(100,'Saving export state…',items.length,items.length);
     await storageSet({'cgx-export-index':nextIndex,'cgx-last-full-export':Date.now()});
     progressPercent(100,'Export ready.',items.length,items.length);
-    return{count:items.length-totalErrors,failed:totalErrors,failedIds,imageFailures:totalImageFailures,fileFailures:totalFileFailures,parts,exportedItems:succeededItems(items,failedIds),projectDeletionCandidates:listed.projectDeletionCandidates||[],downloadVerified:allDownloadsVerified};
+    return{count:items.length-totalErrors,failed:totalErrors,failedIds,imageFailures:totalImageFailures,fileFailures:totalFileFailures,parts,exportedItems:succeededItems(items,failedIds),downloadVerified:allDownloadsVerified};
   }
   function succeededItems(items,failedIds){
     const failed=new Set((failedIds||[]).map(f=>JSON.stringify([f.accountId||'',f.id||''])));
@@ -1658,7 +1663,6 @@
 
   function managerItemKey(item){return JSON.stringify([item._cgxAccountId||'',item.conversation_id||item.id||'']);}
   function managerConversationId(item){return item.conversation_id||(!item._cgxShared?item.id:null)||null;}
-  function managerWasDeleted(item){const id=managerConversationId(item);return managerDeletedDuringScan.has(`key:${managerItemKey(item)}`)||(id!=null&&managerDeletedDuringScan.has(`id:${id}`));}
   function managerSummary(item){
     const accountId=item._cgxAccountId||null;
     return{key:managerItemKey(item),conversationId:managerConversationId(item),title:item.title||'Untitled',updatedAt:timeMs(item.update_time||item.create_time),archived:!!item._cgxArchived,shared:!!item._cgxShared,project:item._cgxProjectTitle||'',pinned:!!item._cgxPinned,accountId,accountLabel:accountId?`Account · ${String(accountId).slice(0,8)}`:'Current account'};
@@ -1718,7 +1722,7 @@
         managerListCache=null;
         return{found:false,accountFingerprint:identity,items:null,updatedAt:0,truncated:false};
       }
-      managerListCache={items:entry.items,projectsIndex:[],projectDeletionCandidates:[],accounts:[],complete:true,cacheIdentity:identity,cacheUpdatedAt:Number(entry.updatedAt)||0,cacheTruncated:!!entry.truncated};
+      managerListCache={items:entry.items,projectsIndex:[],accounts:[],complete:true,cacheIdentity:identity,cacheUpdatedAt:Number(entry.updatedAt)||0,cacheTruncated:!!entry.truncated};
       return{found:true,accountFingerprint:identity,items:managerListCache.items.map(managerSummary).sort((a,b)=>b.updatedAt-a.updatedAt),updatedAt:managerListCache.cacheUpdatedAt,truncated:managerListCache.cacheTruncated};
     }catch(_){managerListCache=null;return null;}
   }
@@ -1729,7 +1733,7 @@
     const byId=new Map((managerListCache&&managerListCache.items||[]).map(item=>[item.conversation_id||item.id,item]));
     const published=[];
     for(const item of rawItems){
-      const id=item.conversation_id||item.id;if(!id||managerWasDeleted(item))continue;
+       const id=item.conversation_id||item.id;if(!id)continue;
       const prev=byId.get(id);
       const merged=prev?{...item,...prev,_cgxArchived:!!(prev._cgxArchived||item._cgxArchived),_cgxShared:!!(prev._cgxShared||item._cgxShared),_cgxPinned:!!(prev._cgxPinned||item._cgxPinned),_cgxShareId:prev._cgxShareId||item._cgxShareId,_cgxProjectId:prev._cgxProjectId||item._cgxProjectId,_cgxProjectTitle:prev._cgxProjectTitle||item._cgxProjectTitle}:item;
       byId.set(id,merged);published.push(merged);
@@ -1741,99 +1745,13 @@
   async function managerList(){
     const identity=await pickerCacheIdentity();
     const prior=managerListCache?.cacheIdentity===identity?managerListCache:null;
-    managerDeletedDuringScan.clear();
     managerListCache={items:prior?.items||[],projectsIndex:prior?.projectsIndex||[],accounts:prior?.accounts||[],complete:false,cacheIdentity:identity,cacheUpdatedAt:prior?.cacheUpdatedAt||0,cacheTruncated:!!prior?.cacheTruncated};
     const listed=await listAll({conversationLimit:0},label=>progressPercent(1,label),publishPickerItems);
-    listed.items=listed.items.filter(item=>!managerWasDeleted(item));
     managerListCache={...listed,complete:true,cacheIdentity:identity,cacheUpdatedAt:Date.now(),cacheTruncated:false};
     await savePickerCache();
     progressPercent(100,`${listed.items.length} conversations ready to manage.`,listed.items.length,listed.items.length);
     const items=listed.items.map(managerSummary).sort((a,b)=>b.updatedAt-a.updatedAt);
     return{items,total:items.length};
-  }
-  async function deleteConversationPermanently(item){
-    // A shared-link entry without conversation_id only carries the share id;
-    // never send that to the conversation endpoint.
-    const id=item.conversation_id||(item._cgxShared?null:item.id);
-    if(!id)throw new Error('Only a shared link is known for this conversation; delete it from ChatGPT directly.');
-    const url=`/backend-api/conversation/${encodeURIComponent(id)}`;
-    const attempt=async init=>{try{await authFetch(url,0,item._cgxAccountId||null,false,init);return null;}catch(error){checkCancelled();return error;}};
-    let error=await attempt({method:'DELETE'});
-    // The web app deletes chats with PATCH {is_visible:false}; use it when
-    // the endpoint does not accept DELETE.
-    if(error&&(error.status===405||error.status===400)){
-      error=await attempt({method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({is_visible:false})});
-    }
-    if(error){const failure=new Error(error.status?`HTTP ${error.status} while permanently deleting conversation.`:String(error.message||error));failure.status=error.status||null;throw failure;}
-    return true;
-  }
-  async function autoDeleteExported(items,opts={}){
-    const results=[];let deleted=0;
-    const delay=Math.max(0,Math.min(30000,Number(opts.jexDelayMs??DEFAULT_JEX_CONVERSATION_DELAY_MS)||0));
-    for(let i=0;i<items.length;i++){
-      const item=items[i],key=managerItemKey(item),id=managerConversationId(item);
-      if(jobCancelled){
-        for(const skipped of items.slice(i))results.push({key:managerItemKey(skipped),conversationId:managerConversationId(skipped),title:skipped.title||'Untitled',ok:false,skipped:true,error:'Automatic deletion cancelled; this conversation was not deleted.'});
-        break;
-      }
-      try{
-        await deleteConversationPermanently(item);
-        deleted++;
-        managerDeletedDuringScan.add(`key:${key}`);
-        if(id!=null)managerDeletedDuringScan.add(`id:${id}`);
-        results.push({key,conversationId:id,title:item.title||'Untitled',ok:true});
-        if(managerListCache)managerListCache={...managerListCache,items:managerListCache.items.filter(candidate=>!managerWasDeleted(candidate))};
-        if(pendingDeletion){const remaining=pendingDeletion.items.filter(candidate=>!managerWasDeleted(candidate));pendingDeletion=remaining.length?{...pendingDeletion,items:remaining}:null;}
-      }catch(error){
-        const cancelled=jobCancelled||error.name==='AbortError';
-        results.push({key,conversationId:id,title:item.title||'Untitled',ok:false,error:cancelled?'Deletion interrupted; check this conversation in ChatGPT.':redactDiagnosticText(error.message||error),status:error.status||null});
-        if(cancelled){
-          for(const skipped of items.slice(i+1))results.push({key:managerItemKey(skipped),conversationId:managerConversationId(skipped),title:skipped.title||'Untitled',ok:false,skipped:true,error:'Automatic deletion cancelled; this conversation was not deleted.'});
-          break;
-        }
-      }
-      progressPercent(Math.round((i+1)*100/items.length),`Automatic deletion: ${deleted}/${items.length} conversations deleted`,i+1,items.length);
-      if(i+1<items.length&&!jobCancelled){try{await jobSleep(delay);}catch(error){if(!jobCancelled)throw error;}}
-    }
-    return results;
-  }
-  async function autoDeleteProjectsAfterExport(projects,exportedItems,opts={}){
-    if(!opts.autoDeleteProjectsAfterExport)return[];
-    if(opts.conversationLimit||opts.incremental)return[{name:'Projects',ok:false,skipped:true,error:'Projects were kept because limited or incremental exports cannot guarantee that every project conversation was exported.'}];
-    const exportedIds=new Set(exportedItems.map(item=>String(item.conversation_id||item.id||'')));
-    const seen=new Set(),results=[];
-    for(let index=0;index<(projects||[]).length;index++){
-      const project=projects[index];
-      if(jobCancelled){
-        for(const skipped of projects.slice(index))results.push({id:skipped.id,name:skipped.name,ok:false,skipped:true,error:'Project deletion cancelled; verify its status in ChatGPT.'});
-        break;
-      }
-      const key=`${project.workspace_id||''}:${project.id}`;
-      if(!project.id||seen.has(key))continue;
-      seen.add(key);
-      if(!String(project.id).startsWith('g-p-')){
-        results.push({id:project.id,name:project.name,ok:false,skipped:true,error:'Project was kept because its identifier is not a ChatGPT project ID.'});
-        continue;
-      }
-      const conversationIds=Array.isArray(project.conversation_ids)?project.conversation_ids:[];
-      if(!project.conversations_complete||conversationIds.some(id=>!exportedIds.has(String(id)))){
-        results.push({id:project.id,name:project.name,ok:false,skipped:true,error:'Project kept because its full conversation list was unavailable or at least one conversation was not exported successfully.'});
-        continue;
-      }
-      try{
-        await authFetch(`/backend-api/gizmos/${encodeURIComponent(project.id)}`,0,project.workspace_id||null,true,{method:'DELETE'});
-        results.push({id:project.id,name:project.name,ok:true});
-      }catch(error){
-        const cancelled=jobCancelled||error.name==='AbortError';
-        results.push({id:project.id,name:project.name,ok:false,error:cancelled?'Deletion was interrupted; verify this project in ChatGPT.':redactDiagnosticText(error.message||error),status:error.status||null});
-        if(cancelled){
-          for(const skipped of projects.slice(index+1))results.push({id:skipped.id,name:skipped.name,ok:false,skipped:true,error:'Project deletion cancelled; verify its status in ChatGPT.'});
-          break;
-        }
-      }
-      progressPercent(Math.round(results.length*100/Math.max(projects.length,1)),`Deleting projects: ${results.filter(item=>item.ok).length}/${projects.length} deleted`,results.length,projects.length);
-    }
-    return results;
   }
   function defaultExportOptions(options={}){
     const opts={md:true,html:true,images:true,files:true,json:false,thinking:false,embeddedMd:false,modernEmbeddedMd:false,branches:false,checksums:true,incremental:false,partSizeMB:1024,...options};
@@ -1845,59 +1763,14 @@
     return opts;
   }
   async function managerRun(msg){
-    if(!managerListCache&&!pendingDeletion)throw new Error('Load the conversation list again before running actions.');
-    const byKey=new Map([...(pendingDeletion?pendingDeletion.items:[]),...(managerListCache?managerListCache.items:[])].map(item=>[managerItemKey(item),item]));
-    const tasks=(Array.isArray(msg.actions)?msg.actions:[]).filter(x=>x&&['export','delete','export-delete'].includes(x.action)).map(x=>({requestKey:x.key,item:byKey.get(x.key),action:x.action})).filter(x=>x.item);
-    if(!tasks.length)throw new Error('No valid conversation actions were selected.');
-    const exportTasks=tasks.filter(x=>x.action==='export'||x.action==='export-delete');
-    const deleteTasks=tasks.filter(x=>x.action==='delete'||x.action==='export-delete');
-    let exportResult=null,exportError=null,failedKeys=new Set();
-    if(exportTasks.length){
-      const ids=new Set(exportTasks.map(x=>managerItemKey(x.item)));
-      const selected={...managerListCache,items:managerListCache.items.filter(item=>ids.has(managerItemKey(item)))};
-      try{
-        exportResult=await exportAll(defaultExportOptions(msg.options||{}),selected);
-        for(const failed of exportResult.failedIds||[]){failedKeys.add(JSON.stringify([failed.accountId||'',failed.id||'']));}
-    }catch(error){checkCancelled();exportError=redactDiagnosticText(error.message||error);}
-    }
-    const deleteResults=[];
-    let completedDeletes=0;
-    for(const task of deleteTasks){
-      checkCancelled();
-      const key=managerItemKey(task.item);
-      if(task.action==='export-delete'&&(exportError||failedKeys.has(key))){
-        deleteResults.push({key,requestKey:task.requestKey,conversationId:managerConversationId(task.item),title:task.item.title||'Untitled',ok:false,skipped:true,error:exportError?'Not deleted because the export did not complete.':'Not deleted because its export failed.'});
-        continue;
-      }
-      if(task.action==='export-delete'&&!allDownloadsVerified){
-        deleteResults.push({key,requestKey:task.requestKey,conversationId:managerConversationId(task.item),title:task.item.title||'Untitled',ok:false,skipped:true,error:'Not deleted because the browser did not confirm that the export file was saved.'});
-        continue;
-      }
-      try{
-        await deleteConversationPermanently(task.item);
-        deleteResults.push({key,requestKey:task.requestKey,conversationId:managerConversationId(task.item),title:task.item.title||'Untitled',ok:true});
-        completedDeletes++;
-      }catch(error){
-        checkCancelled();
-        deleteResults.push({key,requestKey:task.requestKey,conversationId:managerConversationId(task.item),title:task.item.title||'Untitled',ok:false,error:redactDiagnosticText(error.message||error),status:error.status||null});
-      }
-      progressPercent(5+Math.round(90*deleteResults.length/Math.max(deleteTasks.length,1)),`Permanently deleted ${completedDeletes}/${deleteTasks.length} selected conversations…`,deleteResults.length,deleteTasks.length);
-      await sleep(Math.max(0,Math.min(30000,Number((msg.options&&msg.options.jexDelayMs)??2000)||0)));
-    }
-    if(managerListCache){
-      const removed=new Set(deleteResults.filter(x=>x.ok).map(x=>x.key));
-      for(const entry of deleteResults.filter(x=>x.ok)){
-        managerDeletedDuringScan.add(`key:${entry.key}`);
-        if(entry.conversationId!=null)managerDeletedDuringScan.add(`id:${entry.conversationId}`);
-      }
-      managerListCache={...managerListCache,items:managerListCache.items.filter(item=>!managerWasDeleted(item))};
-      await savePickerCache();
-    }
-    if(pendingDeletion){
-      pendingDeletion={...pendingDeletion,items:pendingDeletion.items.filter(item=>!managerWasDeleted(item))};
-      if(!pendingDeletion.items.length)pendingDeletion=null;
-    }
-    return{exportResult,exportError,deleteResults};
+    if(!managerListCache&&!lastExportReview)throw new Error('Load the conversation list again before running actions.');
+    if(!Array.isArray(msg.actions)||!msg.actions.length||msg.actions.some(x=>!x||x.action!=='export'))throw new Error('Read-only policy: only export actions are allowed.');
+    const ids=new Set(msg.actions.map(x=>x.key));
+    const byKey=new Map([...(lastExportReview?.items||[]),...(managerListCache?.items||[])].map(item=>[managerItemKey(item),item]));
+    const selected={...(managerListCache||{}),items:[...byKey.values()].filter(item=>ids.has(managerItemKey(item)))};
+    if(!selected.items.length)throw new Error('No valid conversations selected.');
+    try{return {exportResult:await exportAll(defaultExportOptions(msg.options||{}),selected),exportError:null};}
+    catch(error){checkCancelled();return {exportResult:null,exportError:redactDiagnosticText(error.message||error)};}
   }
 
   function runBusyJob(kind,jobFactory){
@@ -1934,8 +1807,8 @@
     cachedItems:()=>managerListCache?managerListCache.items.map(managerSummary).sort((a,b)=>b.updatedAt-a.updatedAt):null,
     loadCachedList:loadPickerCache,
     // Conversations exported by the last history export, kept so the user
-    // can choose to delete them afterwards (never automatically).
-    pendingDeletion:()=>pendingDeletion?{format:pendingDeletion.format,count:pendingDeletion.count,failed:pendingDeletion.failed,items:pendingDeletion.items.map(managerSummary).sort((a,b)=>b.updatedAt-a.updatedAt)}:null,
+    // can review the exported conversations.
+    lastExportReview:()=>lastExportReview?{format:lastExportReview.format,count:lastExportReview.count,failed:lastExportReview.failed,items:lastExportReview.items.map(managerSummary).sort((a,b)=>b.updatedAt-a.updatedAt)}:null,
     listConversations:()=>runBusyJob('conversation list',managerList),
     runActions:(actions,options)=>busy&&busyKind==='conversation list'?concurrentListAction(actions,options):runBusyJob('selected conversation actions',()=>managerRun({actions,options})),
     cancel:cancelJob,
@@ -1987,28 +1860,11 @@
       diag('export.complete',{count:r.count||0,failed:r.failed||0,imageFailures:r.imageFailures||0,fileFailures:r.fileFailures||0,parts:r.parts||0,download_verified:allDownloadsVerified});
       const exportedItems=r.exportedItems||[];delete r.exportedItems;
       if(msg.type==='cgx-export-all'&&exportedItems.length){
-        pendingDeletion={items:exportedItems,format:opts.format||'both',count:exportedItems.length,failed:r.failed||0,downloadVerified:allDownloadsVerified};
+        lastExportReview={items:exportedItems,format:opts.format||'both',count:exportedItems.length,failed:r.failed||0,downloadVerified:allDownloadsVerified};
         r.reviewCount=exportedItems.length;
-        if(opts.autoDeleteAfterExport){
-          if(!allDownloadsVerified){
-            const reason='Not deleted because the browser did not confirm that the export file was saved. Review the browser downloads and delete manually if the backup is complete.';
-            r.autoDeleteResults=exportedItems.map(item=>({key:managerItemKey(item),conversationId:managerConversationId(item),title:item.title||'Untitled',ok:false,skipped:true,error:reason}));
-            if(opts.autoDeleteProjectsAfterExport)r.autoDeleteProjectResults=(r.projectDeletionCandidates||[]).map(project=>({id:project.id,name:project.name||'Project',ok:false,skipped:true,error:reason}));
-          }else{
-            progressPercent(1,`Browser confirmed the export download. Starting automatic deletion of ${exportedItems.length} successfully exported conversations…`,0,exportedItems.length);
-            try{r.autoDeleteResults=await autoDeleteExported(exportedItems,opts);}catch(error){r.autoDeleteError=redactDiagnosticText(error.message||error);r.autoDeleteResults=exportedItems.map(item=>({key:managerItemKey(item),conversationId:managerConversationId(item),title:item.title||'Untitled',ok:false,skipped:true,error:r.autoDeleteError}));}
-            if(opts.autoDeleteProjectsAfterExport){
-              try{r.autoDeleteProjectResults=await autoDeleteProjectsAfterExport(r.projectDeletionCandidates||[],exportedItems,opts);}catch(error){r.autoDeleteProjectError=redactDiagnosticText(error.message||error);r.autoDeleteProjectResults=[{name:'Projects',ok:false,error:r.autoDeleteProjectError}];}
-            }
-          }
-          r.reviewCount=pendingDeletion?pendingDeletion.items.length:0;
-        }
-        if(typeof globalThis.CGX_historyExportDone==='function')try{globalThis.CGX_historyExportDone({autoDeleteResults:r.autoDeleteResults||null,autoDeleteProjectResults:r.autoDeleteProjectResults||null,remainingCount:r.reviewCount,downloadVerified:allDownloadsVerified});}catch(_){}
+        if(typeof globalThis.CGX_historyExportDone==='function')try{globalThis.CGX_historyExportDone({remainingCount:r.reviewCount,downloadVerified:allDownloadsVerified});}catch(_){} 
       }
-      delete r.projectDeletionCandidates;
-      const autoDeleteResults=r.autoDeleteResults||[];
-      const autoDeleteProjectResults=r.autoDeleteProjectResults||[];
-      lastExportState={finishedAt:Date.now(),ok:true,count:r.count||0,failed:r.failed||0,parts:r.parts||0,joplinHistory:!!r.joplinHistory,joplin:!!r.joplin,downloadVerified:allDownloadsVerified,reviewCount:r.reviewCount||0,autoDeleteRequested:!!opts.autoDeleteAfterExport,autoDeleted:autoDeleteResults.filter(x=>x.ok).length,autoDeleteFailed:autoDeleteResults.filter(x=>!x.ok).length,autoDeleteProjectsRequested:!!opts.autoDeleteProjectsAfterExport&&Array.isArray(r.autoDeleteProjectResults),autoDeletedProjects:autoDeleteProjectResults.filter(x=>x.ok).length,autoDeleteProjectsFailed:autoDeleteProjectResults.filter(x=>!x.ok).length};
+      lastExportState={finishedAt:Date.now(),ok:true,count:r.count||0,failed:r.failed||0,parts:r.parts||0,joplinHistory:!!r.joplinHistory,joplin:!!r.joplin,downloadVerified:allDownloadsVerified,reviewCount:r.reviewCount||0};
       sendResponse({ok:true,...r,diagnostics:hasIssues?diagnosticSnapshot({result:{failed:r.failed||0,image_failures:r.imageFailures||0,file_failures:r.fileFailures||0,parts:r.parts||0,download_verified:allDownloadsVerified}}):null});
     }).catch(e=>{
       diag('export.failure',{error:e});

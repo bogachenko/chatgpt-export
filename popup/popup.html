@@ -203,7 +203,7 @@
       <label class="option jex-hidden"><input type="checkbox" id="opt-files"><span>Save attachments and generated files in a files/ folder</span><button class="info" type="button" data-help="Downloads attachments and generated files into a separate files/ directory inside the export archive. It keeps Markdown links instead of embedding Base64 data." aria-label="What does Save attachments in a folder do?">i</button></label>
       <label class="option jex-hidden"><input type="radio" name="media-mode" value="links" checked><span>Keep images and files as links</span><button class="info" type="button" data-help="Keep images and files as links leaves remote URLs or saved relative files. Embed images and files (Base64) copies binary media into the Markdown itself. Normal web links, source citations, and text are never converted to Base64." aria-label="What is the image and file mode?">i</button></label>
       <label class="option jex-hidden"><input type="radio" name="media-mode" value="embedded"><span>Embed images and files (Base64)</span><button class="info" type="button" data-help="Copies binary media into the Markdown itself: one self-contained file, but much larger. Normal web links, source citations, and text are never converted to Base64." aria-label="What does Embed images and files do?">i</button></label>
-      <div id="grant-hint" class="grant-row" hidden><button id="grant" type="button" hidden>Allow external media</button><button class="info" type="button" data-help="This optional permission only allows downloading images or files hosted outside ChatGPT. It does not choose between links and Base64." aria-label="What does Allow external media do?">i</button></div>
+      <p class="hint">Read-only mode: external media downloads are disabled. Some images or files may remain as links.</p>
     </div>
     </div>
 
@@ -228,7 +228,7 @@
     <button id="current" class="action primary" type="button"><strong>This conversation</strong><span>The chat open in this tab</span></button>
     <button id="current-json" class="action" type="button"><strong>Download raw JSON</strong><span>The current conversation data, including available branches</span></button>
     </div>
-    <button id="pick" class="action" type="button"><strong>Choose conversations…</strong><span>Search, filter and tick them in a large window. You can delete from there too.</span></button>
+    <button id="pick" class="action" type="button"><strong>Choose conversations…</strong><span>Search, filter and select conversations for export.</span></button>
     <div class="history">
       <button id="all" class="action" type="button"><strong id="all-title">Entire history</strong><span>Includes archived, project and shared chats</span></button>
       <label class="limit"><input type="checkbox" id="opt-limit"> Only the <input type="number" id="opt-history-count" min="1" max="100000" step="1" value="100" aria-label="Number of recent conversations"> most recent <button class="info" type="button" data-help="Limited export selects the most recently updated active conversations and is much faster to start. Full history also includes archived, project, and shared conversations." aria-label="What does the limit do?" style="margin-left:auto">i</button></label>
@@ -242,18 +242,13 @@
     <details id="activity-wrap" hidden><summary>Details</summary><ol id="activity-list"></ol></details>
     <p id="keep-tab" class="hint" hidden>Keep the ChatGPT tab open until the export ends: reloading or closing it stops the export. You can close this popup. To keep chatting, open ChatGPT in another window; new conversations will not be part of this export.</p>
     <button id="cancel-job" type="button" hidden>Cancel export</button>
-    <button id="review-delete" type="button" hidden>Review or delete the exported conversations…</button>
+    <button id="review-delete" type="button" hidden>Review the exported conversations…</button>
   </section>
 
   <dialog id="history-export-dialog" aria-labelledby="history-export-title">
     <h2 id="history-export-title">Export conversation history?</h2>
     <p>The export starts now and may take a while. You can close this popup, but keep the ChatGPT tab open until it finishes.</p>
-    <p>Optional: free up your ChatGPT history once your conversations are saved. Nothing is deleted before the export is complete.</p>
-    <label class="option"><input type="checkbox" id="auto-delete-after-export"><span>After the export is complete, delete from ChatGPT the conversations that were exported successfully, <strong>including pinned conversations</strong></span></label>
-    <label id="auto-delete-projects-row" class="option" hidden><input type="checkbox" id="auto-delete-projects"><span>Also delete the projects those conversations belong to, <strong>including pinned projects</strong></span></label>
-    <p id="delete-projects-warning" hidden>Deleting a project permanently removes all its chats, its project instructions, and the files stored only in that project. Instructions and project files are not included in this export. A project is kept if any of its conversations failed to export. Pinning a project does not protect it: a pinned project is deleted like any other project.</p>
-    <label id="confirm-auto-delete-row" class="option" hidden><input type="checkbox" id="confirm-auto-delete"><span>I understand: deletion starts only after the export files have been created in the format I chose and their download has started. Deletion cannot be undone, and the browser cannot check that I kept the files.</span></label>
-    <p>How deletion works: 1) every selected conversation is exported first; 2) the export files are created and downloaded; 3) only then are the successfully exported conversations deleted. If you confirm here, you will not be asked again at the end. Conversations that fail to export are never deleted. Pinned conversations and pinned projects are treated like all the others: pinning does not exclude them from deletion. Deleted conversations may take up to 10 minutes to disappear from your history.</p>
+    <p>Read-only export: no conversations or projects will be changed or deleted.</p>
     <div class="dialog-actions">
       <button id="cancel-history-export" type="button">Cancel</button>
       <button id="start-history-export" class="primary" type="button">Start export</button>

@@ -205,7 +205,6 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
         <label class="fmt">Format <select class="format">${Object.entries(FORMAT_LABELS).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label>
       </div>
       <div class="foot-right idle-only">
-        <button class="danger-ghost delete" type="button" disabled>Delete…</button>
         <button class="primary export" type="button" disabled>${ICONS.download}<span>Export</span></button>
       </div>
       <div class="run" hidden>
@@ -214,17 +213,6 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
         <button class="danger-ghost cancel" type="button">Cancel</button>
       </div>
     </footer>
-    <div class="confirm" hidden role="alertdialog" aria-modal="true" aria-labelledby="cgx-confirm-title">
-      <div class="confirm-box">
-        <h3 id="cgx-confirm-title">Delete conversations?</h3>
-        <p class="note" hidden></p>
-        <p class="warn"><strong>They are removed from your ChatGPT account, not archived, and cannot be restored.</strong> OpenAI then deletes them permanently within 30 days.</p>
-        <ul class="preview"></ul>
-        <label class="opt backup-row"><input class="backup" type="checkbox" checked><span><strong>Export a backup first</strong> (recommended)<br><small>Exports in the format chosen below the list. Nothing is deleted yet: once the download is done, you check the file and confirm the deletion in a second step.</small></span></label>
-        <label class="opt ack-row"><input class="ack" type="checkbox"><span>I understand that deleted conversations cannot be restored.</span></label>
-        <div class="confirm-actions"><button class="ghost no" type="button">Cancel</button><button class="danger yes" type="button" disabled>Delete</button></div>
-      </div>
-    </div>
   </section>
 </div>`;
 
@@ -235,8 +223,6 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
   let hasSnapshot = false, snapshotAccountFingerprint = null, cacheUpdatedAt = 0, cacheTruncated = false;
   let actionBusy = false;
   const selected = new Set();
-  const deletedConversationKeys = new Set();
-  const deletedConversationIds = new Set();
   let formats = {}, format = "both";
   let phase = "idle"; // idle | loading | refreshing | running
   let view = "all";
@@ -285,10 +271,8 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
       selbar: q(".selbar"), all: q(".all"), allLabel: q(".all-label"), selInfo: q(".sel-info"), views: [...root.querySelectorAll(".views button")],
       banner: q(".banner"), bannerMsg: q(".banner .msg"), bannerAction: q(".banner-action"), bannerClose: q(".banner-close"),
       list: q(".list"), rows: q(".rows"), empty: q(".empty"), pager: q(".pager"), previous: q(".previous"), next: q(".next"), pageInfo: q(".page-info"), pageSize: q(".page-size-select"),
-      idle: [...root.querySelectorAll(".idle-only")], count: q(".count"), format: q(".format"), del: q(".delete"), exp: q(".export"),
-      run: q(".run"), runLabel: q(".run .run-label"), runBar: q(".run .bar"), hide: q(".hide"), cancel: q(".cancel"),
-      confirm: q(".confirm"), confirmTitle: q("#cgx-confirm-title"), note: q(".note"), warn: q(".warn"), preview: q(".preview"),
-      backupRow: q(".backup-row"), backup: q(".backup"), ackRow: q(".ack-row"), ack: q(".ack"), no: q(".no"), yes: q(".yes")
+      idle: [...root.querySelectorAll(".idle-only")], count: q(".count"), format: q(".format"), exp: q(".export"),
+      run: q(".run"), runLabel: q(".run .run-label"), runBar: q(".run .bar"), hide: q(".hide"), cancel: q(".cancel")
     };
 
     // Keep ChatGPT's global shortcuts (which focus its composer) from
@@ -320,23 +304,11 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
     });
     el.bannerClose.addEventListener("click", () => { el.banner.hidden = true; });
     el.format.addEventListener("change", () => { format = el.format.value; updateFooter(); });
-    el.exp.addEventListener("click", () => runExport([...selected], false));
-    el.del.addEventListener("click", () => openConfirm("choose", [...selected]));
+    el.exp.addEventListener("click", () => runExport([...selected]));
     el.cancel.addEventListener("click", () => {
       el.cancel.disabled = true;
       el.cancel.textContent = "Cancelling…";
       globalThis.CGX_core.cancel();
-    });
-    el.no.addEventListener("click", closeConfirm);
-    el.backup.addEventListener("change", updateConfirm);
-    el.ack.addEventListener("change", updateConfirm);
-    el.yes.addEventListener("click", () => {
-      if (!confirmState) return;
-      const { mode, keys } = confirmState;
-      if (mode === "choose" && el.backup.checked) { closeConfirm(); runExport(keys, true); return; }
-      if (!el.ack.checked) return;
-      closeConfirm();
-      runDelete(keys);
     });
 
     el.rows.addEventListener("mousedown", (event) => { shiftHeld = event.shiftKey; if (event.shiftKey) event.preventDefault(); });
@@ -362,7 +334,6 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
   }
 
   function close() {
-    if (!el.confirm.hidden) { closeConfirm(); return; }
     if (!open) return;
     open = false;
     el.backdrop.hidden = true;
@@ -375,7 +346,7 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
     if (!open) return;
     if (event.key === "Escape") { event.preventDefault(); close(); return; }
     if (event.key !== "Tab") return;
-    const scope = el.confirm.hidden ? el.dialog : el.confirm;
+    const scope = el.dialog;
     const focusable = [...scope.querySelectorAll("button, input, select, a[href]")].filter((node) => !node.disabled && !node.closest("[hidden]") && !node.closest("[inert]") && node.offsetParent !== null);
     if (!focusable.length) return;
     const first = focusable[0], last = focusable[focusable.length - 1];
@@ -404,7 +375,7 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
     }
     if (cached?.accountFingerprint) snapshotAccountFingerprint = cached.accountFingerprint;
     if (cached?.found && Array.isArray(cached.items)) {
-      items = cached.items.filter((item) => !isDeletedItem(item));
+       items = cached.items;
       hasSnapshot = true;
       cacheUpdatedAt = Number(cached.updatedAt) || 0;
       cacheTruncated = !!cached.truncated;
@@ -446,7 +417,7 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
       finish(cancelled ? "Scan cancelled." : "Scan failed. Open to see why.");
       return;
     }
-    items = (result.items || []).filter((item) => !isDeletedItem(item));
+     items = result.items || [];
     hasSnapshot = true;
     cacheUpdatedAt = Date.now();
     cacheTruncated = false;
@@ -543,9 +514,6 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
     el.pageInfo.textContent = filtered.length ? `Page ${fmtNumber(page + 1)} of ${fmtNumber(pageCount)} · ${fmtNumber(filtered.length)} ${scanStatus}` : "";
   }
 
-  function isDeletedItem(item) {
-    return deletedConversationKeys.has(item.key) || (item.conversationId != null && deletedConversationIds.has(String(item.conversationId)));
-  }
 
   function renderEmpty(title, text, hint = "") {
     el.rows.replaceChildren();
@@ -675,8 +643,6 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
       el.count.appendChild(small);
     }
     el.exp.disabled = !n || phase === "running" || actionBusy || (!listComplete && !items.length);
-    el.del.disabled = !n || phase !== "idle" || actionBusy || !listComplete;
-    el.del.title = !listComplete ? "Deletion is unavailable until the scan finishes." : "";
     el.format.disabled = actionBusy;
     el.exp.querySelector("span").textContent = n ? `Export ${plural(n, "conversation")}` : "Export";
     el.exp.title = n ? `Download as ${FORMAT_LABELS[format]}` : "Tick at least one conversation first";
@@ -735,7 +701,7 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
   function receiveItems(batch) {
     const byKey = new Map(items.map((item) => [item.key, item]));
     for (const item of batch) {
-      if (!item || !item.key || isDeletedItem(item)) continue;
+       if (!item || !item.key) continue;
       const previous = byKey.get(item.key);
       byKey.set(item.key, previous ? {
         ...previous,
@@ -754,55 +720,6 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
 
   function exportOptions() {
     return formats[format] || { format, md: format !== "html", html: format === "html" || format === "both" };
-  }
-
-  // Deletion is always a separate, explicit decision:
-  // - "choose": opened from Delete…. With "Export a backup first" ticked it
-  //   only exports; nothing is deleted at that stage.
-  // - "after-export": offered once an export finished. It lists only the
-  //   conversations that were exported successfully, and the user confirms
-  //   after checking the downloaded file. Browsers can block or cancel a
-  //   download without the page knowing, so we never delete automatically.
-  let confirmState = null;
-
-  function openConfirm(mode, keys, exportInfo = "") {
-    if (!listComplete || phase !== "idle" || actionBusy) return;
-    const wanted = new Set(keys);
-    const chosen = items.filter((item) => wanted.has(item.key));
-    if (!chosen.length || phase === "running") return;
-    confirmState = { mode, keys: chosen.map((item) => item.key) };
-    el.preview.replaceChildren();
-    for (const item of chosen.slice(0, 8)) { const li = document.createElement("li"); li.textContent = item.title; el.preview.appendChild(li); }
-    if (chosen.length > 8) { const li = document.createElement("li"); li.textContent = `…and ${fmtNumber(chosen.length - 8)} more`; el.preview.appendChild(li); }
-    const shown = new Set(filtered.map((item) => item.key));
-    const hidden = chosen.filter((item) => !shown.has(item.key)).length;
-    if (hidden && mode === "choose") { const li = document.createElement("li"); li.textContent = `Including ${plural(hidden, "conversation")} hidden by your current filters.`; li.style.fontWeight = "600"; el.preview.appendChild(li); }
-    el.note.hidden = mode !== "after-export";
-    el.note.textContent = exportInfo;
-    el.backupRow.hidden = mode !== "choose";
-    el.backup.checked = true;
-    el.ack.checked = false;
-    updateConfirm();
-    el.confirm.hidden = false;
-    el.no.focus();
-  }
-
-  function updateConfirm() {
-    if (!confirmState) return;
-    const n = confirmState.keys.length;
-    const exportFirst = confirmState.mode === "choose" && el.backup.checked;
-    el.confirmTitle.textContent = exportFirst ? `Back up ${plural(n, "conversation")} before deleting` : `Delete ${plural(n, "conversation")} from ChatGPT?`;
-    el.warn.hidden = exportFirst;
-    el.ackRow.hidden = exportFirst;
-    el.yes.className = exportFirst ? "primary yes" : "danger yes";
-    el.yes.disabled = !exportFirst && !el.ack.checked;
-    el.yes.textContent = exportFirst ? `Export ${fmtNumber(n)} as ${FORMAT_LABELS[format]}` : `Delete ${fmtNumber(n)} permanently`;
-  }
-
-  function closeConfirm() {
-    el.confirm.hidden = true;
-    confirmState = null;
-    el.del.focus();
   }
 
   async function runJob(actions) {
@@ -831,7 +748,7 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
     } else if (phase === "running") setPhase("idle");
     else setPhase(phase);
     if (!result.ok) {
-      if (result.cancelled) showBanner("Cancelled. Nothing else will be exported or deleted.", "");
+       if (result.cancelled) showBanner("Cancelled. Nothing else will be exported.", "");
       else if (/load the conversation list again/i.test(result.error || "")) showBanner("The conversation list is out of date.", "error", "Refresh list", () => load(true));
       else showBanner(`Something went wrong: ${result.error || "unknown error"}`, "error");
       if (!core.isListing()) finish(result.cancelled ? "Cancelled." : "Something went wrong. Open to see why.");
@@ -840,68 +757,15 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
     return result;
   }
 
-  async function runExport(keys, thenAskToDelete) {
-    const result = await runJob(keys.map((key) => ({ key, action: "export" })));
+  async function runExport(keys) {
+    const result = await runJob(keys.map(key => ({key, action:"export"})));
     if (!result) return;
     const exp = result.exportResult;
-    const lines = [];
-    let problem = false;
-    let exportedKeys = [];
-    if (exp) {
-      const failed = new Set((exp.failedIds || []).map((entry) => JSON.stringify([entry.accountId || "", entry.id || ""])));
-      exportedKeys = keys.filter((key) => !failed.has(key));
-      const target = exp.downloadVerified
-        ? "The browser confirmed the download. Open the file and verify that it is complete."
-        : (exp.joplinHistory || exp.joplin ? "Check your browser’s downloads, then import the .jex file into Joplin (File › Import › JEX)." : "Check your browser’s downloads; save completion was not confirmed.");
-      lines.push(`Export file prepared for ${plural(exportedKeys.length, "conversation")} as ${FORMAT_LABELS[format]}. ${target}`);
-      if (exp.failed) { problem = true; lines.push(`${plural(exp.failed, "conversation")} could not be exported (see the _erreurs.txt file in the archive). They will not be offered for deletion.`); }
-      if (exp.imageFailures) lines.push(`${plural(exp.imageFailures, "image")} could not be downloaded and stayed as links.`);
-      if (exp.fileFailures) lines.push(`${plural(exp.fileFailures, "file")} could not be downloaded.`);
-      if (exp.imageFailures || exp.fileFailures) {
-        problem = true;
-        exportedKeys = [];
-        lines.push("Deletion is not offered because the backup is missing media.");
-      }
-    } else {
-      problem = true;
-      lines.push(`Export did not complete${result.exportError ? `: ${result.exportError}` : "."} Nothing can be deleted.`);
-    }
-    const offerDelete = () => openConfirm("after-export", exportedKeys,
-      `${lines[0]}\nOpen the downloaded file and make sure it is complete before deleting. Only the conversations exported successfully are listed below.`);
-    const canOfferDelete = listComplete && phase === "idle" && exportedKeys.length > 0;
-    showBanner(lines.join("\n"), problem ? "error" : "ok", canOfferDelete ? `Delete these ${fmtNumber(exportedKeys.length)} from ChatGPT…` : "", canOfferDelete ? offerDelete : null, true);
-    if (thenAskToDelete && canOfferDelete) {
-      if (open) offerDelete();
-      else if (!globalThis.CGX_core.isListing()) finish("Backup exported. Open to confirm the deletion.");
-      return;
-    }
-      if (!globalThis.CGX_core.isListing()) finish(problem ? "Export file prepared with some problems. Open to review it and check your browser’s downloads." : "Export file prepared. Open to check your browser’s downloads.");
-  }
-
-  async function runDelete(keys) {
-    if (!listComplete || phase !== "idle" || actionBusy) return;
-    const result = await runJob(keys.map((key) => ({ key, action: "delete" })));
-    if (!result) return;
-    const deletes = result.deleteResults || [];
-    const ok = deletes.filter((entry) => entry.ok);
-    const failed = deletes.filter((entry) => !entry.ok);
-    const lines = ok.length
-      ? [`Deletion requested for ${plural(ok.length, "conversation")}. It may take up to 10 minutes to disappear from your ChatGPT history.`]
-      : ["No conversations were deleted."];
-    if (failed.length) {
-      const names = failed.slice(0, 3).map((entry) => `“${entry.title}”`).join(", ");
-      lines.push(`${plural(failed.length, "conversation")} kept: ${names}${failed.length > 3 ? "…" : ""} (${failed[0].error || "deletion failed"}).`);
-    }
-    const removed = new Set(ok.flatMap((entry) => [entry.key, entry.requestKey].filter(Boolean)));
-    const removedIds = new Set(ok.map((entry) => entry.conversationId).filter((id) => id != null).map(String));
-    for (const key of removed) deletedConversationKeys.add(key);
-    for (const id of removedIds) deletedConversationIds.add(id);
-    for (const item of items) if (removedIds.has(String(item.conversationId))) removed.add(item.key);
-    items = items.filter((item) => !removed.has(item.key) && !removedIds.has(String(item.conversationId)));
-    for (const key of removed) selected.delete(key);
-    applyFilters(true);
-    showBanner(lines.join("\n"), failed.length ? "error" : "ok");
-    if (!globalThis.CGX_core.isListing()) finish(failed.length ? "Deletion requested with some problems. Open to see details." : "Deletion requested. It may take up to 10 minutes to disappear from your ChatGPT history.");
+    if (!exp) { showBanner("Export failed: " + (result.exportError || "unknown error"), "error"); return; }
+    const problem = !!(exp.failed || exp.imageFailures || exp.fileFailures || !exp.downloadVerified);
+    const message = "Export prepared for " + plural(exp.count || 0, "conversation") + ". Check the downloaded files." + (exp.failed ? " Failed conversations: " + exp.failed : "") + (exp.imageFailures ? " Missing images: " + exp.imageFailures : "") + (exp.fileFailures ? " Missing files: " + exp.fileFailures : "");
+    showBanner(message, problem ? "error" : "ok");
+    if (!globalThis.CGX_core.isListing()) finish(message);
   }
 
   function showBanner(text, tone = "", actionLabel = "", action = null, keepOpen = false) {
@@ -914,18 +778,13 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
     el.banner.hidden = false;
   }
 
-  // ---------- Review after a history export ----------
-  // "Entire history" runs from the popup, which usually closes before the
-  // export ends. The page then shows a pill; it opens the list of exported
-  // conversations so the user can decide to delete them (same two-step
-  // confirmation as everywhere else). Nothing is deleted automatically.
-
+  // Review the last export without changing account data.
   let reviewMode = false, pillAction = null;
 
   function openReview() {
     pillAction = null;
     el.show.textContent = "Show";
-    const pending = globalThis.CGX_core.pendingDeletion && globalThis.CGX_core.pendingDeletion();
+    const pending = globalThis.CGX_core.lastExportReview && globalThis.CGX_core.lastExportReview();
     show();
     if (phase !== "idle") return;
     if (!pending || !pending.items.length) {
@@ -943,43 +802,20 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
     const label = FORMAT_LABELS[pending.format] || pending.format;
     const summary = `History export file prepared for ${plural(keys.length, "conversation")} as ${label}. ${pending.downloadVerified ? "The browser confirmed the download; open it and verify that it is complete." : "Check your browser’s downloads; save completion was not confirmed."}`;
     const failed = pending.failed ? ` ${plural(pending.failed, "conversation")} failed and are not listed.` : "";
-    const exportInfo = `${summary}${failed}\nOpen the downloaded file and make sure it is complete before deleting. Only successfully exported conversations are listed.`;
-    showBanner(`${summary}${failed}\nThe list shows only these conversations. Nothing is deleted unless you choose to. Click Refresh to see your whole history.`,
-      "ok", `Delete these ${fmtNumber(keys.length)} from ChatGPT…`,
-      () => openConfirm("after-export", keys, exportInfo), true);
+    showBanner(summary + failed + "\nClick Refresh to see your whole history.", "ok");
   }
 
-  globalThis.CGX_historyExportDone = ({ autoDeleteResults = null, autoDeleteProjectResults = null, remainingCount = 0, downloadVerified = false } = {}) => {
+  globalThis.CGX_historyExportDone = () => {
     if (!globalThis.CGX_core) return;
     if (!host || !host.isConnected) build();
     detectTheme();
-    if (Array.isArray(autoDeleteResults)) {
-      const deleted = autoDeleteResults.filter((entry) => entry.ok).length;
-      const failed = autoDeleteResults.length - deleted;
-      const projectDeleted = Array.isArray(autoDeleteProjectResults) ? autoDeleteProjectResults.filter((entry) => entry.ok).length : 0;
-      const projectFailed = Array.isArray(autoDeleteProjectResults) ? autoDeleteProjectResults.length - projectDeleted : 0;
-      const projectSummary = Array.isArray(autoDeleteProjectResults) ? ` Project deletion succeeded for ${plural(projectDeleted, "project")}.${projectFailed ? ` ${plural(projectFailed, "project")} were kept or could not be deleted.` : ""}` : "";
-      const summary = !downloadVerified
-        ? "Browser download was not confirmed. Automatic deletion was skipped; check the browser downloads and delete manually only after verifying the backup."
-        : `History export download confirmed. Automatic deletion succeeded for ${plural(deleted, "conversation")}.${failed ? ` ${plural(failed, "conversation")} remain undeleted.` : ""}${projectSummary}`;
-      if (open) showBanner(summary, failed || projectFailed ? "error" : "ok");
-      pillAction = remainingCount ? openReview : null;
-      el.show.textContent = remainingCount ? "Review remaining" : "Show";
-      el.pill.hidden = false;
-      el.pillBar.classList.remove("indeterminate");
-      el.pillBar.firstChild.style.width = "100%";
-      el.pillLabel.textContent = summary;
-      el.pillLabel.title = summary;
-      el.pillLabel.style.whiteSpace = "normal";
-      return;
-    }
     if (open) { openReview(); return; }
     pillAction = openReview;
     el.show.textContent = "Review";
     el.pill.hidden = false;
     el.pillBar.classList.remove("indeterminate");
     el.pillBar.firstChild.style.width = "100%";
-    el.pillLabel.textContent = "History export file prepared. Review it, or delete the exported conversations from ChatGPT.";
+    el.pillLabel.textContent = "History export prepared. Review the downloaded files.";
     el.pillLabel.title = el.pillLabel.textContent;
     el.pillLabel.style.whiteSpace = "normal";
   };

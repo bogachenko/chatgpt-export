@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "ChatGPT Markdown Export",
+  "name": "ChatGPT Markdown Export — Read Only",
   "version": "0.6.65",
-  "description": "Export ChatGPT conversations to Markdown, HTML, JEX, or ZIP, with images, files, and sources.",
+  "description": "Local read-only export of ChatGPT conversations. No external media fetching or account mutation.",
   "homepage_url": "https://github.com/thekester/chatgpt-export",
   "icons": {
     "16": "icons/icon-16.png",
@@ -30,9 +30,6 @@
     "https://chatgpt.com/*",
     "https://chat.openai.com/*"
   ],
-  "optional_host_permissions": [
-    "<all_urls>"
-  ],
   "content_scripts": [
     {
       "matches": [
@@ -59,5 +56,8 @@
     "storage",
     "scripting",
     "downloads"
-  ]
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' https://chatgpt.com https://chat.openai.com"
+  }
 }

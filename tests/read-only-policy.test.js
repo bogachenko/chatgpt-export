@@ -1,0 +1,13 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const root = path.join(__dirname, '..');
+const src = fs.readFileSync(path.join(root,'src/content.js'),'utf8');
+const policy = src.slice(src.indexOf('function readOnlyUrl('),src.indexOf('  const pageFetch ='));
+const fn = vm.runInNewContext('('+policy.trim()+')',{URL});
+const cases = [["/api/auth/session",{},true],["/backend-api/conversations?offset=0",{},true],["/backend-api/conversation/abc",{},true],["/backend-api/conversation/abc/download_from_sandbox/v2?x=1",{},true],["/backend-api/gizmos/g-p-test/conversations?cursor=x",{},true],["/backend-api/conversation/abc",{"method":"DELETE"},false],["/backend-api/conversation/abc",{"method":"PATCH"},false],["/backend-api/conversation/abc",{"method":"GET","body":"x"},false],["https://evil.test/backend-api/conversations",{},false],["//evil.test/backend-api/conversations",{},false],["/backend-api/gizmos/g-p-test",{},false],["/backend-api/conversation/a%2fb",{},false],["/backend-api/conversation/abc#x",{},false],["https://chatgpt.com@evil.test/backend-api/conversations",{},false]];
+for (const [url,options,allowed] of cases) test(url+' '+JSON.stringify(options),()=>{ if(allowed) assert.equal(new URL(fn(url,'https://chatgpt.com',options)).origin,'https://chatgpt.com'); else assert.throws(()=>fn(url,'https://chatgpt.com',options)); });
+test('manifest grants only ChatGPT origins',()=>{ const m=JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8')); assert.equal(m.optional_host_permissions,undefined); assert.deepEqual(m.host_permissions,['https://chatgpt.com/*','https://chat.openai.com/*']); });
+test('background has no network fetch',()=>assert.doesNotMatch(fs.readFileSync(path.join(root,'src/background.js'),'utf8'),/\bfetch\s*\(/));
